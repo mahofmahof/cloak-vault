@@ -197,6 +197,34 @@ export default function App() {
         prev.toLowerCase() === "0x000000000000000000000000000000000000b0b1" ? addr : prev,
       );
       setChainId(Number(net.chainId));
+      // Sync live on-chain handles for the connected wallet so fresh wallets start at 0
+      try {
+        const rpc = new JsonRpcProvider(BSC_TESTNET_RPC);
+        const tok = new Contract(DEPLOYED_ADDRESSES.token, TOKEN_ABI, rpc);
+        const vlt = new Contract(DEPLOYED_ADDRESSES.vault, VAULT_ABI, rpc);
+        const zero32 = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        const [balHandle, meta, handles] = await Promise.all([
+          tok.confidentialBalanceOf(addr) as Promise<string>,
+          vlt.getAgentMeta(addr, addr) as Promise<[boolean, bigint, string]>,
+          vlt.getAgentBudgetHandles(addr, addr) as Promise<[string, string]>,
+        ]);
+        const isZeroBal = !balHandle || balHandle === zero32;
+        const isActiveAgent = Boolean(meta?.[0]);
+        setSim((s) => ({
+          ...s,
+          balance: isZeroBal ? 0 : s.balance,
+          balanceHandle: isZeroBal ? zero32 : balHandle,
+          agentActive: isActiveAgent,
+          agentPayments: isActiveAgent ? Number(meta[1]) : 0,
+          agentLabel: isActiveAgent && meta[2] ? meta[2] : s.agentLabel,
+          agentCap: isActiveAgent ? s.agentCap : 0,
+          agentSpent: isActiveAgent ? s.agentSpent : 0,
+          agentRemHandle: isActiveAgent ? handles[0] : zero32,
+          agentSpentHandle: isActiveAgent ? handles[1] : zero32,
+        }));
+      } catch {
+        // fallback silently if RPC read fails
+      }
       if (Number(net.chainId) !== BSC_TESTNET_CHAIN_ID) {
         try {
           await window.ethereum.request({
