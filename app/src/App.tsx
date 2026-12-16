@@ -126,28 +126,48 @@ export default function App() {
     offerSettledHandle: fakeHandle("otc-settled-false"),
   });
 
-  const [logs, setLogs] = useState<LogEntry[]>([
-    {
-      id: 1,
-      time: "Live",
-      tag: "NET",
-      title: "Zama Protocol Verified on BNB Smart Chain Testnet (97)",
-      detail: `ACL ${shortAddr(ZAMA_BSC_TESTNET.acl)} · Coprocessor ${shortAddr(ZAMA_BSC_TESTNET.coprocessor)} · Protocol ID ${ZAMA_BSC_TESTNET.protocolId}`,
-    },
-    {
-      id: 2,
-      time: "Verified",
-      tag: "FHE",
-      title: "4/4 Live BSC-97 Fork Tests Passing (Zero Mocks)",
-      detail: "ConfidentialStablecoin, CloakAgentVault & SealedOTCDesk verified against Zama BSC-97 Coprocessor.",
-    },
-  ]);
+  const [logs, setLogs] = useState<LogEntry[]>(() => {
+    const defaults: LogEntry[] = [
+      {
+        id: 1,
+        time: "Live",
+        tag: "NET",
+        title: "Zama Protocol Verified on BNB Smart Chain Testnet (97)",
+        detail: `ACL ${shortAddr(ZAMA_BSC_TESTNET.acl)} · Coprocessor ${shortAddr(ZAMA_BSC_TESTNET.coprocessor)} · Protocol ID ${ZAMA_BSC_TESTNET.protocolId}`,
+      },
+      {
+        id: 2,
+        time: "Verified",
+        tag: "FHE",
+        title: "4/4 Live BSC-97 Fork Tests Passing (Zero Mocks)",
+        detail: "ConfidentialStablecoin, CloakAgentVault & SealedOTCDesk verified against Zama BSC-97 Coprocessor.",
+      },
+    ];
+    try {
+      const saved = localStorage.getItem("cloakvault_tx_logs_v1");
+      if (saved) {
+        const parsed = JSON.parse(saved) as LogEntry[];
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return defaults;
+  });
 
   const addLog = (tag: LogEntry["tag"], title: string, detail: string, txHash?: string) => {
-    setLogs((prev) => [
-      { id: Date.now() + Math.random(), time: new Date().toLocaleTimeString(), tag, title, detail, txHash },
-      ...prev.slice(0, 14),
-    ]);
+    setLogs((prev) => {
+      const next = [
+        { id: Date.now() + Math.random(), time: new Date().toLocaleTimeString(), tag, title, detail, txHash },
+        ...prev.slice(0, 19),
+      ];
+      try {
+        localStorage.setItem("cloakvault_tx_logs_v1", JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
   };
 
   useEffect(() => {
@@ -777,7 +797,7 @@ export default function App() {
                     rel="noreferrer"
                     className="tx-anchor"
                   >
-                    BscScan Testnet <ArrowUpRight size={13} />
+                    TX <code>{shortAddr(l.txHash)}</code> · BscScan <ArrowUpRight size={13} />
                   </a>
                 )}
               </div>
