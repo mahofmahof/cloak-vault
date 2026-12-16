@@ -782,6 +782,56 @@ export default function App() {
           </div>
         </aside>
       </section>
+
+      {/* LIVE BSC TESTNET DEPLOYMENTS FOOTER */}
+      <footer className="card-surface contracts-footer">
+        <div className="contracts-head">
+          <div>
+            <span className="list-label">LIVE ON-CHAIN DEPLOYMENTS · BNB SMART CHAIN TESTNET (97)</span>
+            <h2>Verified Zama FHE Contracts</h2>
+          </div>
+          <div className="contracts-proof-links">
+            <a
+              href={`${BSC_TESTNET_EXPLORER}/tx/0x10c2389f5b23c958a69aa79e7849a94e469b83b1991938a3683b19cf180f8aea`}
+              target="_blank"
+              rel="noreferrer"
+              className="proof-pill"
+            >
+              Live FHE Mint TX <ArrowUpRight size={13} />
+            </a>
+            <a
+              href={`${BSC_TESTNET_EXPLORER}/tx/0x86003444e59fdfc986a84bd53bd068cd30719fb5f778eeaf5c59b8928902276c`}
+              target="_blank"
+              rel="noreferrer"
+              className="proof-pill"
+            >
+              Live OTC Offer TX <ArrowUpRight size={13} />
+            </a>
+          </div>
+        </div>
+        <div className="contracts-grid">
+          {[
+            { label: "ConfidentialStablecoin (cUSDT)", addr: DEPLOYED_ADDRESSES.token },
+            { label: "CloakAgentVault", addr: DEPLOYED_ADDRESSES.vault },
+            { label: "SealedOTCDesk", addr: DEPLOYED_ADDRESSES.desk },
+            { label: "Zama BSC-97 Coprocessor", addr: ZAMA_BSC_TESTNET.coprocessor },
+          ].map((c) => (
+            <a
+              key={c.label}
+              href={`${BSC_TESTNET_EXPLORER}/address/${c.addr}`}
+              target="_blank"
+              rel="noreferrer"
+              className="contract-tile"
+            >
+              <span className="contract-name">{c.label}</span>
+              <span className="contract-addr">
+                <code>{shortAddr(c.addr)}</code>
+                <ArrowUpRight size={14} />
+              </span>
+            </a>
+          ))}
+        </div>
+      </footer>
     </div>
   );
 }
