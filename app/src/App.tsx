@@ -173,6 +173,9 @@ export default function App() {
       const addr = await signer.getAddress();
       const net = await provider.getNetwork();
       setAccount(addr);
+      setAgentAddr((prev) =>
+        prev.toLowerCase() === "0x000000000000000000000000000000000000b0b1" ? addr : prev,
+      );
       setChainId(Number(net.chainId));
       if (Number(net.chainId) !== BSC_TESTNET_CHAIN_ID) {
         try {
