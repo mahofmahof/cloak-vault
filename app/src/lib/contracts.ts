@@ -11,11 +11,11 @@ export const ZAMA_BSC_TESTNET = {
   kmsVerifier: "0x1F7CAD0c05fDED5F988683AdfDB4F242b310cdcB",
 };
 
-// Deployed CloakVault addresses on BNB Smart Chain Testnet (updated after deploy)
+// Deployed CloakVault addresses on BNB Smart Chain Testnet (Chain ID 97)
 export const DEPLOYED_ADDRESSES = {
-  token: import.meta.env.VITE_TOKEN_ADDRESS || "",
-  vault: import.meta.env.VITE_VAULT_ADDRESS || "",
-  desk: import.meta.env.VITE_DESK_ADDRESS || "",
+  token: import.meta.env.VITE_TOKEN_ADDRESS || "0x6ca6a1A8DCc56d0420b756B134c8563C7449c3DF",
+  vault: import.meta.env.VITE_VAULT_ADDRESS || "0x1F6C9e24cADAcce3955f7Bf28b601407b2849c42",
+  desk: import.meta.env.VITE_DESK_ADDRESS || "0xd51f0ec55cbf5977E39e53Fd0acc47C07992F43D",
 };
 
 export const TOKEN_ABI = [

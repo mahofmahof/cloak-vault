@@ -3,6 +3,10 @@
 > Built for the **BNB Chain Privacy Hackathon — Zama Track ($10,000)** on **BNB Smart Chain Testnet (Chain ID 97)** using `@fhevm/solidity@0.14.9` (`ZamaBscConfig`).
 
 - **Live Web App:** https://mahofmahof.github.io/cloak-vault/
+- **Deployed Contracts on BNB Smart Chain Testnet (Chain ID `97`):**
+  - `ConfidentialStablecoin` (`cUSDT`): [`0x6ca6a1A8DCc56d0420b756B134c8563C7449c3DF`](https://testnet.bscscan.com/address/0x6ca6a1A8DCc56d0420b756B134c8563C7449c3DF)
+  - `CloakAgentVault`: [`0x1F6C9e24cADAcce3955f7Bf28b601407b2849c42`](https://testnet.bscscan.com/address/0x1F6C9e24cADAcce3955f7Bf28b601407b2849c42)
+  - `SealedOTCDesk`: [`0xd51f0ec55cbf5977E39e53Fd0acc47C07992F43D`](https://testnet.bscscan.com/address/0xd51f0ec55cbf5977E39e53Fd0acc47C07992F43D)
 - **Zama Protocol Infrastructure (BSC Testnet 97, Protocol ID `10001`):**
   - ACL: `0x9Adac873Ae2f737AF011f0778305Cff0B220ac36`
   - Coprocessor: `0x24f6bBCd97E2FE90E43cb9C32B89A9828d8Ece08`
