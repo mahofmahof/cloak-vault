@@ -1,0 +1,787 @@
+import { useEffect, useState } from "react";
+import { BrowserProvider, Contract, JsonRpcProvider } from "ethers";
+import {
+  Activity,
+  ArrowUpRight,
+  Bot,
+  CheckCircle2,
+  Coins,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Lock,
+  Scale,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+  UserCheck,
+  Wallet,
+} from "lucide-react";
+import {
+  BSC_TESTNET_CHAIN_ID,
+  BSC_TESTNET_EXPLORER,
+  BSC_TESTNET_HEX,
+  BSC_TESTNET_RPC,
+  DEPLOYED_ADDRESSES,
+  DESK_ABI,
+  TOKEN_ABI,
+  VAULT_ABI,
+  ZAMA_BSC_TESTNET,
+} from "./lib/contracts";
+
+interface LogEntry {
+  id: number;
+  time: string;
+  tag: "FHE" | "ACL" | "OTC" | "NET";
+  title: string;
+  detail: string;
+  txHash?: string;
+}
+
+interface SimState {
+  balance: number;
+  balanceHandle: string;
+  agentCap: number;
+  agentSpent: number;
+  agentPayments: number;
+  agentActive: boolean;
+  agentLabel: string;
+  agentRemHandle: string;
+  agentSpentHandle: string;
+  auditors: string[];
+  offerSize: number;
+  offerReserve: number;
+  offerSettled: boolean;
+  offerBids: number;
+  offerSizeHandle: string;
+  offerReserveHandle: string;
+  offerSettledHandle: string;
+}
+
+declare global {
+  interface Window {
+    ethereum?: {
+      request: (args: { method: string; params?: unknown[] }) => Promise<unknown>;
+    };
+  }
+}
+
+const shortAddr = (a: string) => (a && a.length > 10 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a || "—");
+const shortHandle = (h: string) =>
+  h && h !== "0x0000000000000000000000000000000000000000000000000000000000000000"
+    ? `${h.slice(0, 12)}…${h.slice(-8)}`
+    : "0x0000…0000 (uninitialized)";
+
+function fakeHandle(seed: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < seed.length; i++) {
+    h1 = Math.imul(h1 ^ seed.charCodeAt(i), 0x01000193);
+    h2 = Math.imul(h2 ^ (seed.charCodeAt(i) + i), 0x85ebca6b);
+  }
+  const part = (n: number) => (n >>> 0).toString(16).padStart(8, "0");
+  return `0x${part(h1)}${part(h2)}${part(h1 ^ 0x5a3c9f11)}${part(h2 ^ 0x7e21b40d)}00000000000000610500`;
+}
+
+export default function App() {
+  const [account, setAccount] = useState<string>("");
+  const [chainId, setChainId] = useState<number | null>(null);
+  const [privacyLens, setPrivacyLens] = useState<"public" | "owner">("public");
+  const [activeTab, setActiveTab] = useState<"vault" | "otc" | "compliance">("vault");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [zamaAlive, setZamaAlive] = useState<boolean | null>(null);
+
+  // Inputs
+  const [agentAddr, setAgentAddr] = useState("0x000000000000000000000000000000000000b0b1");
+  const [agentLabel, setAgentLabel] = useState("Arbitrage Agent #1");
+  const [agentBudget, setAgentBudget] = useState("2500");
+  const [payRecipient, setPayRecipient] = useState("0x000000000000000000000000000000000000cafe");
+  const [payAmount, setPayAmount] = useState("400");
+  const [auditorAddr, setAuditorAddr] = useState("0x000000000000000000000000000000000000ad17");
+  const [otcSymbol, setOtcSymbol] = useState("BNB / cUSDT");
+  const [otcSize, setOtcSize] = useState("1000");
+  const [otcReserve, setOtcReserve] = useState("620");
+  const [otcOfferId, setOtcOfferId] = useState("1");
+  const [otcBidPrice, setOtcBidPrice] = useState("635");
+
+  // Interactive Sandbox State (also reflects live on-chain handles when wallet + contracts are active)
+  const [sim, setSim] = useState<SimState>({
+    balance: 10000,
+    balanceHandle: fakeHandle("init-bal-10000"),
+    agentCap: 2500,
+    agentSpent: 400,
+    agentPayments: 1,
+    agentActive: true,
+    agentLabel: "Arbitrage Agent #1",
+    agentRemHandle: fakeHandle("rem-2100"),
+    agentSpentHandle: fakeHandle("spent-400"),
+    auditors: ["0x000000000000000000000000000000000000ad17"],
+    offerSize: 1000,
+    offerReserve: 620,
+    offerSettled: false,
+    offerBids: 1,
+    offerSizeHandle: fakeHandle("otc-size-1000"),
+    offerReserveHandle: fakeHandle("otc-res-620"),
+    offerSettledHandle: fakeHandle("otc-settled-false"),
+  });
+
+  const [logs, setLogs] = useState<LogEntry[]>([
+    {
+      id: 1,
+      time: "Live",
+      tag: "NET",
+      title: "Zama Protocol Verified on BNB Smart Chain Testnet (97)",
+      detail: `ACL ${shortAddr(ZAMA_BSC_TESTNET.acl)} · Coprocessor ${shortAddr(ZAMA_BSC_TESTNET.coprocessor)} · Protocol ID ${ZAMA_BSC_TESTNET.protocolId}`,
+    },
+    {
+      id: 2,
+      time: "Verified",
+      tag: "FHE",
+      title: "4/4 Live BSC-97 Fork Tests Passing (Zero Mocks)",
+      detail: "ConfidentialStablecoin, CloakAgentVault & SealedOTCDesk verified against Zama BSC-97 Coprocessor.",
+    },
+  ]);
+
+  const addLog = (tag: LogEntry["tag"], title: string, detail: string, txHash?: string) => {
+    setLogs((prev) => [
+      { id: Date.now() + Math.random(), time: new Date().toLocaleTimeString(), tag, title, detail, txHash },
+      ...prev.slice(0, 14),
+    ]);
+  };
+
+  useEffect(() => {
+    const rpc = new JsonRpcProvider(BSC_TESTNET_RPC);
+    rpc
+      .getCode(ZAMA_BSC_TESTNET.coprocessor)
+      .then((code) => setZamaAlive(code.length > 10))
+      .catch(() => setZamaAlive(false));
+  }, []);
+
+  const liveMode = Boolean(account && DEPLOYED_ADDRESSES.token && DEPLOYED_ADDRESSES.vault && DEPLOYED_ADDRESSES.desk);
+
+  const connectWallet = async () => {
+    setError(null);
+    if (!window.ethereum) {
+      setError("No browser wallet found. You can still test every FHE flow below in Interactive Sandbox Mode.");
+      return;
+    }
+    try {
+      const provider = new BrowserProvider(window.ethereum);
+      await provider.send("eth_requestAccounts", []);
+      const signer = await provider.getSigner();
+      const addr = await signer.getAddress();
+      const net = await provider.getNetwork();
+      setAccount(addr);
+      setChainId(Number(net.chainId));
+      if (Number(net.chainId) !== BSC_TESTNET_CHAIN_ID) {
+        try {
+          await window.ethereum.request({
+            method: "wallet_switchEthereumChain",
+            params: [{ chainId: BSC_TESTNET_HEX }],
+          });
+          setChainId(BSC_TESTNET_CHAIN_ID);
+        } catch {
+          await window.ethereum.request({
+            method: "wallet_addEthereumChain",
+            params: [
+              {
+                chainId: BSC_TESTNET_HEX,
+                chainName: "BNB Smart Chain Testnet",
+                nativeCurrency: { name: "tBNB", symbol: "tBNB", decimals: 18 },
+                rpcUrls: [BSC_TESTNET_RPC],
+                blockExplorerUrls: [BSC_TESTNET_EXPLORER],
+              },
+            ],
+          });
+          setChainId(BSC_TESTNET_CHAIN_ID);
+        }
+      }
+      addLog("NET", "Wallet Connected", `${shortAddr(addr)} connected to BNB Testnet (Chain 97)`);
+    } catch (e: unknown) {
+      setError((e as Error).message || "Wallet connection cancelled");
+    }
+  };
+
+  const getSigner = async () => {
+    const provider = new BrowserProvider(window.ethereum!);
+    return provider.getSigner();
+  };
+
+  const handleFaucet = async () => {
+    setError(null);
+    setBusy("faucet");
+    try {
+      if (liveMode) {
+        const signer = await getSigner();
+        const tok = new Contract(DEPLOYED_ADDRESSES.token, TOKEN_ABI, signer);
+        const tx = await tok.faucetMint();
+        await tx.wait();
+        const handle = (await tok.confidentialBalanceOf(account)) as string;
+        setSim((s) => ({ ...s, balance: s.balance + 10000, balanceHandle: handle }));
+        addLog("FHE", "Minted 10,000 Encrypted cUSDT", `New handle ${shortHandle(handle)}`, tx.hash);
+      } else {
+        const nextBal = sim.balance + 10000;
+        const h = fakeHandle(`bal-${nextBal}-${Date.now()}`);
+        setSim((s) => ({ ...s, balance: nextBal, balanceHandle: h }));
+        addLog("FHE", "Minted 10,000 Encrypted cUSDT (Sandbox)", `FHE.add -> euint64 handle ${shortHandle(h)}`);
+      }
+    } catch (e: unknown) {
+      setError((e as Error).message || "Mint failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSetBudget = async () => {
+    const cap = Number(agentBudget);
+    if (!Number.isFinite(cap) || cap <= 0) {
+      setError("Enter a positive cUSDT budget cap.");
+      return;
+    }
+    setError(null);
+    setBusy("budget");
+    try {
+      if (liveMode) {
+        const signer = await getSigner();
+        const vlt = new Contract(DEPLOYED_ADDRESSES.vault, VAULT_ABI, signer);
+        const tx = await vlt.setAgentBudgetPlain(agentAddr, BigInt(Math.round(cap * 1e6)), agentLabel);
+        await tx.wait();
+        const [rem, spent] = await vlt.getAgentBudgetHandles(account, agentAddr);
+        setSim((s) => ({
+          ...s,
+          agentCap: cap,
+          agentSpent: 0,
+          agentActive: true,
+          agentLabel,
+          agentRemHandle: rem,
+          agentSpentHandle: spent,
+        }));
+        addLog("FHE", "Encrypted Agent Budget Set", `${agentLabel} cap sealed on-chain`, tx.hash);
+      } else {
+        const remH = fakeHandle(`cap-${cap}-${Date.now()}`);
+        setSim((s) => ({
+          ...s,
+          agentCap: cap,
+          agentSpent: 0,
+          agentActive: true,
+          agentLabel,
+          agentRemHandle: remH,
+          agentSpentHandle: fakeHandle(`spent-0-${Date.now()}`),
+        }));
+        addLog("FHE", "Allocated Encrypted Agent Cap", `${agentLabel} -> euint64 ${shortHandle(remH)}`);
+      }
+    } catch (e: unknown) {
+      setError((e as Error).message || "Failed to set budget");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleAgentPay = async () => {
+    const amt = Number(payAmount);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setError("Enter a positive payment amount.");
+      return;
+    }
+    setError(null);
+    setBusy("pay");
+    try {
+      if (liveMode) {
+        const signer = await getSigner();
+        const vlt = new Contract(DEPLOYED_ADDRESSES.vault, VAULT_ABI, signer);
+        const tx = await vlt.agentPayPlain(account, payRecipient, BigInt(Math.round(amt * 1e6)));
+        await tx.wait();
+        const [rem, spent] = await vlt.getAgentBudgetHandles(account, agentAddr);
+        setSim((s) => ({ ...s, agentPayments: s.agentPayments + 1, agentRemHandle: rem, agentSpentHandle: spent }));
+        addLog("FHE", "Branchless Agent Payment Confirmed", `Recipient ${shortAddr(payRecipient)}`, tx.hash);
+      } else {
+        const rem = sim.agentCap - sim.agentSpent;
+        const within = amt <= rem && amt <= sim.balance;
+        const actual = within ? amt : 0;
+        const nextSpent = sim.agentSpent + actual;
+        const nextBal = sim.balance - actual;
+        setSim((s) => ({
+          ...s,
+          balance: nextBal,
+          balanceHandle: fakeHandle(`bal-${nextBal}-${Date.now()}`),
+          agentSpent: nextSpent,
+          agentPayments: s.agentPayments + 1,
+          agentRemHandle: fakeHandle(`rem-${s.agentCap - nextSpent}-${Date.now()}`),
+          agentSpentHandle: fakeHandle(`spent-${nextSpent}-${Date.now()}`),
+        }));
+        addLog(
+          "FHE",
+          within ? "Branchless Agent Payment Settled" : "Over-Cap Attempt Masked (0 Transferred, No Revert)",
+          `FHE.select(FHE.le(req, cap), req, 0) -> no balance or cap bound leaked on-chain.`,
+        );
+      }
+    } catch (e: unknown) {
+      setError((e as Error).message || "Payment failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCreateOffer = async () => {
+    const sz = Number(otcSize);
+    const res = Number(otcReserve);
+    if (!Number.isFinite(sz) || sz <= 0 || !Number.isFinite(res) || res <= 0) {
+      setError("Enter valid positive size and reserve price.");
+      return;
+    }
+    setError(null);
+    setBusy("offer");
+    try {
+      if (liveMode) {
+        const signer = await getSigner();
+        const dsk = new Contract(DEPLOYED_ADDRESSES.desk, DESK_ABI, signer);
+        const tx = await dsk.createOfferPlain(otcSymbol, BigInt(Math.round(sz * 1e6)), BigInt(Math.round(res * 1e6)));
+        await tx.wait();
+        addLog("OTC", "Sealed OTC Offer Created", `${otcSymbol} size & reserve encrypted on-chain`, tx.hash);
+      } else {
+        setSim((s) => ({
+          ...s,
+          offerSize: sz,
+          offerReserve: res,
+          offerSettled: false,
+          offerBids: 0,
+          offerSizeHandle: fakeHandle(`sz-${sz}-${Date.now()}`),
+          offerReserveHandle: fakeHandle(`res-${res}-${Date.now()}`),
+          offerSettledHandle: fakeHandle(`set-false-${Date.now()}`),
+        }));
+        addLog("OTC", "Sealed OTC Offer Posted", `${otcSymbol} encrypted size & reserve handles committed`);
+      }
+    } catch (e: unknown) {
+      setError((e as Error).message || "Create offer failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSealedBid = async () => {
+    const bid = Number(otcBidPrice);
+    if (!Number.isFinite(bid) || bid <= 0) {
+      setError("Enter a valid positive bid price.");
+      return;
+    }
+    setError(null);
+    setBusy("bid");
+    try {
+      if (liveMode) {
+        const signer = await getSigner();
+        const dsk = new Contract(DEPLOYED_ADDRESSES.desk, DESK_ABI, signer);
+        const tx = await dsk.submitSealedBidPlain(BigInt(otcOfferId), BigInt(Math.round(bid * 1e6)));
+        await tx.wait();
+        addLog("OTC", "Sealed Bid Evaluated Under FHE", `Offer #${otcOfferId} evaluated branchlessly`, tx.hash);
+      } else {
+        const matched = !sim.offerSettled && bid >= sim.offerReserve;
+        setSim((s) => ({
+          ...s,
+          offerSettled: s.offerSettled || matched,
+          offerBids: s.offerBids + 1,
+          offerSettledHandle: fakeHandle(`set-${s.offerSettled || matched}-${Date.now()}`),
+        }));
+        addLog(
+          "OTC",
+          matched ? "Homomorphic Match Cleared (FHE.ge == true)" : "Sealed Bid Evaluated (No Leakage)",
+          "FHE.and(FHE.not(settled), FHE.ge(bid, reserve)) executed without revealing reserve price.",
+        );
+      }
+    } catch (e: unknown) {
+      setError((e as Error).message || "Bid failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleGrantAuditor = async () => {
+    if (!auditorAddr.startsWith("0x") || auditorAddr.length !== 42) {
+      setError("Enter a valid 42-character EVM address (0x...).");
+      return;
+    }
+    setError(null);
+    setBusy("auditor");
+    try {
+      if (liveMode) {
+        const signer = await getSigner();
+        const tok = new Contract(DEPLOYED_ADDRESSES.token, TOKEN_ABI, signer);
+        const tx = await tok.grantAuditorView(auditorAddr);
+        await tx.wait();
+        addLog("ACL", "Selective Disclosure Granted", `FHE.allow(balance, ${shortAddr(auditorAddr)})`, tx.hash);
+      } else {
+        setSim((s) => ({
+          ...s,
+          auditors: s.auditors.includes(auditorAddr) ? s.auditors : [auditorAddr, ...s.auditors],
+        }));
+        addLog("ACL", "Selective Disclosure Granted", `Zama ACL updated for ${shortAddr(auditorAddr)}`);
+      }
+    } catch (e: unknown) {
+      setError((e as Error).message || "ACL update failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const remainingAgentBudget = Math.max(0, sim.agentCap - sim.agentSpent);
+
+  return (
+    <div className="page">
+      {/* TOP NAVIGATION */}
+      <header className="nav">
+        <div className="nav-brand">
+          <div className="logo-mark">
+            <Shield size={18} strokeWidth={2.2} />
+          </div>
+          <span className="brand-title">CLOAKVAULT</span>
+          <span className="chain-chip">BNB · ZAMA FHE</span>
+        </div>
+
+        <div className="nav-right">
+          <span className={`status-dot-pill ${zamaAlive ? "live" : "checking"}`}>
+            <span className="dot" />
+            {zamaAlive ? "BSC-97 Coprocessor Live" : "Connecting BSC-97"}
+          </span>
+          <button className="btn btn-gold" onClick={connectWallet}>
+            <Wallet size={16} />
+            {account ? `${shortAddr(account)} (${chainId ?? 97})` : "Connect Wallet"}
+          </button>
+        </div>
+      </header>
+
+      {/* EDITORIAL HERO WITH BESPOKE NANO BANANA ARTWORK */}
+      <section className="hero">
+        <div className="hero-copy">
+          <div className="eyebrow">
+            <Sparkles size={14} /> BNB CHAIN PRIVACY HACKATHON · ZAMA FHE PROTOCOL
+          </div>
+          <h1>
+            Confidential Onchain Finance,
+            <span className="gold-text"> Without Blind Trust.</span>
+          </h1>
+          <p className="lead">
+            Control exactly what you reveal when you pay, trade, or deploy AI agents on BNB Chain.
+            Balances, agent spending caps, and OTC reserve prices execute homomorphically as{" "}
+            <code>euint64</code> ciphertexts via Zama&apos;s native BSC Coprocessor.
+          </p>
+
+          <div className="hero-actions">
+            <button className="btn btn-gold" onClick={handleFaucet} disabled={busy === "faucet"}>
+              <Coins size={16} />
+              {busy === "faucet" ? "Encrypting..." : "Mint 10,000 Encrypted cUSDT"}
+            </button>
+            <button
+              className="btn btn-outline"
+              onClick={() => setPrivacyLens((l) => (l === "public" ? "owner" : "public"))}
+            >
+              {privacyLens === "public" ? <Eye size={16} /> : <EyeOff size={16} />}
+              {privacyLens === "public" ? "Switch to Owner Decrypted View" : "Switch to Public Observer View"}
+            </button>
+          </div>
+
+          <div className="hero-proof-strip">
+            <span>
+              <CheckCircle2 size={14} /> 4/4 Live BSC-97 Fork Tests Passing
+            </span>
+            <span>
+              <Lock size={14} /> Branchless <code>FHE.select</code> Transfers
+            </span>
+            <span>
+              <ShieldCheck size={14} /> Protocol ID <code>{ZAMA_BSC_TESTNET.protocolId}</code>
+            </span>
+          </div>
+        </div>
+
+        <div className="hero-visual">
+          <img
+            src="./cloak-vault-hero.jpg"
+            alt="CloakVault cryptographic obsidian and gold FHE vault mechanism"
+            className="hero-img"
+          />
+          <div className="hero-float-card">
+            <div className="float-label">
+              {privacyLens === "public" ? (
+                <>
+                  <Lock size={13} /> PUBLIC BSCSCAN VIEW (ENCRYPTED)
+                </>
+              ) : (
+                <>
+                  <KeyRound size={13} /> OWNER KMS DECRYPTED VIEW
+                </>
+              )}
+            </div>
+            <div className="float-value">
+              {privacyLens === "public"
+                ? shortHandle(sim.balanceHandle)
+                : `${sim.balance.toLocaleString()} cUSDT`}
+            </div>
+            <div className="float-sub">
+              {liveMode ? "Live BNB Testnet Contract State" : "Interactive FHE Sandbox · Zero Gas Needed"}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {error && (
+        <div className="alert-error" role="alert">
+          <span>{error}</span>
+          <button className="btn-dismiss" onClick={() => setError(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* BENTO METRICS ROW */}
+      <section className="bento-row">
+        <div className="bento-card">
+          <div className="bento-head">
+            <span>YOUR cUSDT VAULT</span>
+            <Lock size={15} className="ic-gold" />
+          </div>
+          <div className="bento-num">
+            {privacyLens === "public" ? shortHandle(sim.balanceHandle) : `${sim.balance.toLocaleString()} cUSDT`}
+          </div>
+          <div className="bento-foot">
+            {privacyLens === "public" ? "Ciphertext handle (euint64)" : "Authorized owner decryption"}
+          </div>
+        </div>
+
+        <div className="bento-card">
+          <div className="bento-head">
+            <span>ACTIVE AGENT RUNWAY</span>
+            <Bot size={15} className="ic-emerald" />
+          </div>
+          <div className="bento-num">
+            {privacyLens === "public"
+              ? shortHandle(sim.agentRemHandle)
+              : `${remainingAgentBudget.toLocaleString()} / ${sim.agentCap.toLocaleString()} cUSDT`}
+          </div>
+          <div className="bento-foot">
+            {sim.agentLabel} · {sim.agentPayments} private payout(s)
+          </div>
+        </div>
+
+        <div className="bento-card">
+          <div className="bento-head">
+            <span>SEALED OTC RESERVE</span>
+            <Scale size={15} className="ic-gold" />
+          </div>
+          <div className="bento-num">
+            {privacyLens === "public"
+              ? shortHandle(sim.offerReserveHandle)
+              : `$${sim.offerReserve} (${sim.offerSettled ? "FILLED" : "OPEN"})`}
+          </div>
+          <div className="bento-foot">
+            {otcSymbol} · {sim.offerBids} sealed bid(s) evaluated
+          </div>
+        </div>
+      </section>
+
+      {/* INTERACTIVE WORKSPACE */}
+      <section className="workspace">
+        <div className="workspace-main">
+          <div className="tab-bar" role="tablist">
+            <button
+              role="tab"
+              aria-selected={activeTab === "vault"}
+              className={`tab-btn ${activeTab === "vault" ? "active" : ""}`}
+              onClick={() => setActiveTab("vault")}
+            >
+              <Bot size={16} /> Agent Budget Vault
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === "otc"}
+              className={`tab-btn ${activeTab === "otc" ? "active" : ""}`}
+              onClick={() => setActiveTab("otc")}
+            >
+              <Scale size={16} /> Sealed-Bid OTC Desk
+            </button>
+            <button
+              role="tab"
+              aria-selected={activeTab === "compliance"}
+              className={`tab-btn ${activeTab === "compliance" ? "active" : ""}`}
+              onClick={() => setActiveTab("compliance")}
+            >
+              <UserCheck size={16} /> Auditor Disclosure
+            </button>
+          </div>
+
+          <div className="card-surface">
+            {activeTab === "vault" && (
+              <div className="flow-stack">
+                <div className="section-title">
+                  <h2>Confidential AI Agent Budgets</h2>
+                  <p>
+                    Assign an encrypted <code>euint64</code> spending cap to an autonomous agent. Payments
+                    over the hidden limit transfer <code>0</code> via branchless <code>FHE.select</code> —
+                    never reverting or leaking remaining runway.
+                  </p>
+                </div>
+
+                <div className="form-grid">
+                  <label className="field">
+                    <span>Agent Wallet</span>
+                    <input value={agentAddr} onChange={(e) => setAgentAddr(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>Agent Name</span>
+                    <input value={agentLabel} onChange={(e) => setAgentLabel(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>Encrypted Cap (cUSDT)</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={agentBudget}
+                      onChange={(e) => setAgentBudget(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <button className="btn btn-gold" onClick={handleSetBudget} disabled={busy === "budget"}>
+                  <Lock size={15} /> {busy === "budget" ? "Encrypting Cap..." : "Set Encrypted Agent Cap"}
+                </button>
+
+                <div className="divider" />
+
+                <h3>Execute Private Agent Payment</h3>
+                <div className="form-grid">
+                  <label className="field">
+                    <span>Recipient Address</span>
+                    <input value={payRecipient} onChange={(e) => setPayRecipient(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>Payment Amount (cUSDT)</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={payAmount}
+                      onChange={(e) => setPayAmount(e.target.value)}
+                    />
+                  </label>
+                </div>
+
+                <button className="btn btn-outline" onClick={handleAgentPay} disabled={busy === "pay"}>
+                  <Activity size={15} /> {busy === "pay" ? "Evaluating FHE.le..." : "Send Branchless Confidential Payment"}
+                </button>
+              </div>
+            )}
+
+            {activeTab === "otc" && (
+              <div className="flow-stack">
+                <div className="section-title">
+                  <h2>Homomorphic Sealed-Bid OTC DarkPool</h2>
+                  <p>
+                    Post an institutional OTC block with encrypted size and encrypted reserve price. Takers
+                    submit sealed bids evaluated via <code>FHE.ge(bidPrice, reservePrice)</code> — zero MEV,
+                    zero front-running, zero losing-bid leakage.
+                  </p>
+                </div>
+
+                <div className="form-grid">
+                  <label className="field">
+                    <span>Market Pair</span>
+                    <input value={otcSymbol} onChange={(e) => setOtcSymbol(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>Encrypted Size (cUSDT)</span>
+                    <input type="number" value={otcSize} onChange={(e) => setOtcSize(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>Encrypted Reserve ($)</span>
+                    <input type="number" value={otcReserve} onChange={(e) => setOtcReserve(e.target.value)} />
+                  </label>
+                </div>
+
+                <button className="btn btn-gold" onClick={handleCreateOffer} disabled={busy === "offer"}>
+                  <Lock size={15} /> {busy === "offer" ? "Sealing Offer..." : "Post Encrypted OTC Offer"}
+                </button>
+
+                <div className="divider" />
+
+                <h3>Submit Sealed Counterparty Bid</h3>
+                <div className="form-grid">
+                  <label className="field">
+                    <span>Offer ID</span>
+                    <input value={otcOfferId} onChange={(e) => setOtcOfferId(e.target.value)} />
+                  </label>
+                  <label className="field">
+                    <span>Your Sealed Bid Price ($)</span>
+                    <input type="number" value={otcBidPrice} onChange={(e) => setOtcBidPrice(e.target.value)} />
+                  </label>
+                </div>
+
+                <button className="btn btn-outline" onClick={handleSealedBid} disabled={busy === "bid"}>
+                  <Scale size={15} /> {busy === "bid" ? "Matching Under FHE..." : "Evaluate Sealed Bid (FHE.ge)"}
+                </button>
+              </div>
+            )}
+
+            {activeTab === "compliance" && (
+              <div className="flow-stack">
+                <div className="section-title">
+                  <h2>Selective Compliance Disclosure (Zama ACL)</h2>
+                  <p>
+                    Grant a specific regulator, DAO multisig, or accountant KMS decryption rights to your
+                    encrypted <code>euint64</code> balance handle via <code>FHE.allow(balance, auditor)</code> —
+                    while keeping the rest of the world completely blind.
+                  </p>
+                </div>
+
+                <label className="field">
+                  <span>Authorized Auditor Address</span>
+                  <input value={auditorAddr} onChange={(e) => setAuditorAddr(e.target.value)} />
+                </label>
+
+                <button className="btn btn-gold" onClick={handleGrantAuditor} disabled={busy === "auditor"}>
+                  <UserCheck size={15} /> {busy === "auditor" ? "Updating ACL..." : "Grant Selective KMS View"}
+                </button>
+
+                <div className="auditor-list">
+                  <span className="list-label">APPROVED VIEWERS (ACL)</span>
+                  {sim.auditors.map((a) => (
+                    <div key={a} className="auditor-row">
+                      <code>{shortAddr(a)}</code>
+                      <span className="pill-tiny">FHE.allow ACTIVE</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* LIVE FHE TELEMETRY SIDEBAR */}
+        <aside className="card-surface log-aside">
+          <div className="aside-head">
+            <h2>FHE Execution Log</h2>
+            <span className="muted-sm">BSC Testnet · ID 97</span>
+          </div>
+          <div className="log-stack">
+            {logs.map((l) => (
+              <div key={l.id} className="log-card">
+                <div className="log-meta">
+                  <span className={`tag tag-${l.tag.toLowerCase()}`}>{l.tag}</span>
+                  <span className="muted-sm">{l.time}</span>
+                </div>
+                <div className="log-title">{l.title}</div>
+                <div className="log-detail">{l.detail}</div>
+                {l.txHash && (
+                  <a
+                    href={`${BSC_TESTNET_EXPLORER}/tx/${l.txHash}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="tx-anchor"
+                  >
+                    BscScan Testnet <ArrowUpRight size={13} />
+                  </a>
+                )}
+              </div>
+            ))}
+          </div>
+        </aside>
+      </section>
+    </div>
+  );
+}

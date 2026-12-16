@@ -1,0 +1,9 @@
+node_modules/
+app/node_modules/
+app/dist/
+contracts/out/
+cache/
+broadcast/
+.env
+.env.*
+.DS_Store
