@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BrowserProvider, Contract, JsonRpcProvider, parseUnits } from "ethers";
 import {
   Activity,
@@ -6,10 +6,10 @@ import {
   Bot,
   CheckCircle2,
   Coins,
-  Eye,
-  EyeOff,
   KeyRound,
   Lock,
+  Play,
+  RotateCcw,
   Scale,
   Shield,
   ShieldCheck,
@@ -33,6 +33,8 @@ import { FhePipelineBar } from "./components/FhePipelineBar";
 import { CiphertextInspector } from "./components/CiphertextInspector";
 import { SecurityMetricsBanner } from "./components/SecurityMetricsBanner";
 
+import { UseCaseStrip, type WorkspaceTab } from "./components/UseCaseStrip";
+
 interface LogEntry {
   id: number;
   time: string;
@@ -53,6 +55,7 @@ interface SimState {
   agentRemHandle: string;
   agentSpentHandle: string;
   auditors: string[];
+  offerSymbol: string;
   offerSize: number;
   offerReserve: number;
   offerSettled: boolean;
@@ -89,14 +92,96 @@ function fakeHandle(seed: string): string {
   return `0x${part(h1)}${part(h2)}${part(h1 ^ 0x5a3c9f11)}${part(h2 ^ 0x7e21b40d)}00000000000000610500`;
 }
 
+// These transitions model the sandbox only; they never make wallet or RPC calls.
+function mintSandbox(s: SimState, seed: string): SimState {
+  return { ...s, balance: s.balance + 10000, balanceHandle: fakeHandle(`bal-${seed}`) };
+}
+
+function paySandbox(s: SimState, amount: number, seed: string) {
+  const within = amount <= s.agentCap - s.agentSpent && amount <= s.balance;
+  const actual = within ? amount : 0;
+  return {
+    within,
+    next: {
+      ...s,
+      balance: s.balance - actual,
+      balanceHandle: fakeHandle(`bal-${seed}`),
+      agentSpent: s.agentSpent + actual,
+      agentPayments: s.agentPayments + 1,
+      agentRemHandle: fakeHandle(`rem-${seed}`),
+      agentSpentHandle: fakeHandle(`spent-${seed}`),
+    },
+  };
+}
+
+function bidSandbox(s: SimState, bid: number, seed: string) {
+  const matched = !s.offerSettled && bid >= s.offerReserve;
+  return {
+    matched,
+    next: {
+      ...s,
+      offerSettled: s.offerSettled || matched,
+      offerBids: s.offerBids + 1,
+      offerSettledHandle: fakeHandle(`settled-${seed}`),
+    },
+  };
+}
+
+const judgeStages = [
+  { step: 1, title: "Mint Encrypted cUSDT", detail: "Minted 10,000 cUSDT. On the public chain, the balance is visible only as an opaque euint64 handle.", tab: "vault", ms: 2500 },
+  { step: 2, title: "AI Agent Within-Cap Payment", detail: "The agent pays 400 cUSDT within its 2,500 cUSDT cap. The encrypted FHE.le check returns true.", tab: "vault", ms: 2500 },
+  { step: 3, title: "Branchless Over-Budget Defense", detail: "The agent tries 9,999 cUSDT. FHE.select transfers 0 without reverting, so a failed transaction can’t give away the cap.", tab: "vault", ms: 2500 },
+  { step: 4, title: "Homomorphic OTC DarkPool", detail: "A sealed 600 bid falls below the encrypted 620 reserve. No price is revealed on-chain, and the offer stays open.", tab: "otc", ms: 1250 },
+  { step: 4, title: "Homomorphic OTC DarkPool", detail: "A sealed 635 bid clears the 620 reserve and marks the offer filled in the same operation. Authorized View reveals the final sandbox values.", tab: "otc", ms: 3750 },
+] as const;
+
+type JudgeRun = { phase: number; frames: SimState[] };
+
+function createJudgeRun(s: SimState): JudgeRun {
+  const seed = `judge-${Date.now()}`;
+  const minted = mintSandbox({
+    ...s,
+    balance: 0,
+    agentCap: 2500,
+    agentSpent: 0,
+    agentPayments: 0,
+    agentActive: true,
+    agentLabel: "Judge Demo Agent",
+    agentRemHandle: fakeHandle(`rem-${seed}`),
+    agentSpentHandle: fakeHandle(`spent-${seed}`),
+    offerSymbol: "BNB / cUSDT",
+    offerSize: 1000,
+    offerReserve: 620,
+    offerSettled: false,
+    offerBids: 0,
+    offerSizeHandle: fakeHandle(`otc-size-${seed}`),
+    offerReserveHandle: fakeHandle(`otc-res-${seed}`),
+    offerSettledHandle: fakeHandle(`otc-open-${seed}`),
+  }, seed);
+  const paid = paySandbox(minted, 400, `${seed}-paid`).next;
+  const blocked = paySandbox(paid, 9999, `${seed}-blocked`).next;
+  const losing = bidSandbox(blocked, 600, `${seed}-losing`).next;
+  const winning = bidSandbox(losing, 635, `${seed}-winning`).next;
+  return { phase: 0, frames: [minted, paid, blocked, losing, winning] };
+}
+
+function goToRegion(region: HTMLElement | null) {
+  region?.focus({ preventScroll: true });
+  region?.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "start" });
+}
+
 export default function App() {
   const [account, setAccount] = useState<string>("");
   const [chainId, setChainId] = useState<number | null>(null);
   const [privacyLens, setPrivacyLens] = useState<"public" | "owner">("public");
-  const [activeTab, setActiveTab] = useState<"vault" | "otc" | "compliance">("vault");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("vault");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [zamaAlive, setZamaAlive] = useState<boolean | null>(null);
+
+  const [judgeRun, setJudgeRun] = useState<JudgeRun | null>(null);
+  const workspaceRef = useRef<HTMLElement>(null);
+  const judgeRef = useRef<HTMLElement>(null);
 
   // Inputs
   const [agentAddr, setAgentAddr] = useState("0x000000000000000000000000000000000000b0b1");
@@ -113,7 +198,7 @@ export default function App() {
   const [otcBidPrice, setOtcBidPrice] = useState("635");
 
   // Interactive Sandbox State (also reflects live on-chain handles when wallet + contracts are active)
-  const [sim, setSim] = useState<SimState>({
+  const [sandboxSim, setSim] = useState<SimState>({
     balance: 10000,
     balanceHandle: fakeHandle("init-bal-10000"),
     agentCap: 2500,
@@ -124,6 +209,7 @@ export default function App() {
     agentRemHandle: fakeHandle("rem-2100"),
     agentSpentHandle: fakeHandle("spent-400"),
     auditors: ["0x000000000000000000000000000000000000ad17"],
+    offerSymbol: "BNB / cUSDT",
     offerSize: 1000,
     offerReserve: 620,
     offerSettled: false,
@@ -173,6 +259,43 @@ export default function App() {
 
   const liveMode = Boolean(account && DEPLOYED_ADDRESSES.token && DEPLOYED_ADDRESSES.vault && DEPLOYED_ADDRESSES.desk);
 
+  const judgeStage = judgeRun ? judgeStages[judgeRun.phase] : undefined;
+  const judgeRunning = Boolean(judgeStage && !liveMode);
+  const sim = judgeRunning && judgeRun ? judgeRun.frames[judgeRun.phase] : sandboxSim;
+
+  useEffect(() => {
+    if (liveMode || !judgeStage || !judgeRun) return;
+    const timer = window.setTimeout(() => {
+      const phase = judgeRun.phase + 1;
+      const next = judgeStages[phase];
+      if (next && next.tab !== judgeStage.tab) setActiveTab(next.tab);
+      if (phase === judgeStages.length - 1) setPrivacyLens("owner");
+      if (!next) setSim(judgeRun.frames[judgeRun.phase]);
+      setJudgeRun({ ...judgeRun, phase });
+    }, judgeStage.ms);
+    return () => window.clearTimeout(timer);
+  }, [judgeRun, judgeStage, liveMode]);
+
+  const startJudgeDemo = () => {
+    if (liveMode || busy || judgeRunning) return;
+    setError(null);
+    setActiveTab("vault");
+    setPrivacyLens("public");
+    setJudgeRun(createJudgeRun(sandboxSim));
+    goToRegion(judgeRef.current);
+  };
+
+  const stopJudgeDemo = () => {
+    setJudgeRun(null);
+    setPrivacyLens("public");
+    judgeRef.current?.focus({ preventScroll: true });
+  };
+
+  const navigateWorkspace = (tab: WorkspaceTab) => {
+    setActiveTab(tab);
+    goToRegion(workspaceRef.current);
+  };
+
   useEffect(() => {
     const wallet = window.ethereum;
     const invalidate = () => {
@@ -199,6 +322,7 @@ export default function App() {
       const signer = await provider.getSigner();
       const addr = await signer.getAddress();
       const net = await provider.getNetwork();
+      setJudgeRun(null);
       setAccount(addr);
       setAgentAddr((prev) =>
         prev.toLowerCase() === "0x000000000000000000000000000000000000b0b1" ? addr : prev,
@@ -259,10 +383,9 @@ export default function App() {
         setSim((s) => ({ ...s, balance: s.balance + 10000, balanceHandle: handle }));
         addLog("FHE", "Minted 10,000 Encrypted cUSDT", `New handle ${shortHandle(handle)}`, tx.hash);
       } else {
-        const nextBal = sim.balance + 10000;
-        const h = fakeHandle(`bal-${nextBal}-${Date.now()}`);
-        setSim((s) => ({ ...s, balance: nextBal, balanceHandle: h }));
-        addLog("FHE", "Minted 10,000 Encrypted cUSDT (Sandbox)", `FHE.add -> euint64 handle ${shortHandle(h)}`);
+        const next = mintSandbox(sim, String(Date.now()));
+        setSim(next);
+        addLog("FHE", "Minted 10,000 Encrypted cUSDT (Sandbox)", `FHE.add -> euint64 handle ${shortHandle(next.balanceHandle)}`);
       }
     } catch (e: unknown) {
       setError((e as Error).message || "Mint failed");
@@ -334,20 +457,8 @@ export default function App() {
         await tx.wait();
         addLog("FHE", "Branchless Agent Payment Confirmed", `Recipient ${shortAddr(payRecipient)}`, tx.hash);
       } else {
-        const rem = sim.agentCap - sim.agentSpent;
-        const within = amt <= rem && amt <= sim.balance;
-        const actual = within ? amt : 0;
-        const nextSpent = sim.agentSpent + actual;
-        const nextBal = sim.balance - actual;
-        setSim((s) => ({
-          ...s,
-          balance: nextBal,
-          balanceHandle: fakeHandle(`bal-${nextBal}-${Date.now()}`),
-          agentSpent: nextSpent,
-          agentPayments: s.agentPayments + 1,
-          agentRemHandle: fakeHandle(`rem-${s.agentCap - nextSpent}-${Date.now()}`),
-          agentSpentHandle: fakeHandle(`spent-${nextSpent}-${Date.now()}`),
-        }));
+        const { within, next } = paySandbox(sim, amt, String(Date.now()));
+        setSim(next);
         addLog(
           "FHE",
           within ? "Branchless Agent Payment Settled" : "Over-Cap Attempt Masked (0 Transferred, No Revert)",
@@ -385,6 +496,7 @@ export default function App() {
       } else {
         setSim((s) => ({
           ...s,
+          offerSymbol: otcSymbol,
           offerSize: sz,
           offerReserve: res,
           offerSettled: false,
@@ -421,13 +533,8 @@ export default function App() {
         await tx.wait();
         addLog("OTC", "Sealed Bid Evaluated Under FHE", `Offer #${otcOfferId} evaluated branchlessly`, tx.hash);
       } else {
-        const matched = !sim.offerSettled && bid >= sim.offerReserve;
-        setSim((s) => ({
-          ...s,
-          offerSettled: s.offerSettled || matched,
-          offerBids: s.offerBids + 1,
-          offerSettledHandle: fakeHandle(`set-${s.offerSettled || matched}-${Date.now()}`),
-        }));
+        const { matched, next } = bidSandbox(sim, bid, String(Date.now()));
+        setSim(next);
         addLog(
           "OTC",
           matched ? "Homomorphic Match Cleared (FHE.ge == true)" : "Sealed Bid Evaluated (No Leakage)",
@@ -469,7 +576,7 @@ export default function App() {
     }
   };
 
-  const blocked = Boolean(busy || (liveMode && chainId !== BSC_TESTNET_CHAIN_ID));
+  const blocked = Boolean(busy || judgeRunning || (liveMode && chainId !== BSC_TESTNET_CHAIN_ID));
   const remainingAgentBudget = Math.max(0, sim.agentCap - sim.agentSpent);
 
   return (
@@ -507,9 +614,8 @@ export default function App() {
             <span className="gold-text"> Without Blind Trust.</span>
           </h1>
           <p className="lead">
-            Control exactly what you reveal when you pay, trade, or deploy AI agents on BNB Chain.
-            Balances, agent spending caps, and OTC reserve prices execute homomorphically as{" "}
-            <code>euint64</code> ciphertexts via Zama&apos;s native BSC Coprocessor.
+            Keep treasury balances, AI agent budgets, and OTC prices private on BNB Chain.
+            Zama FHE lets smart contracts compare and move encrypted amounts without seeing them.
           </p>
 
           <div className="hero-actions">
@@ -518,24 +624,20 @@ export default function App() {
               {busy === "faucet" ? "Encrypting..." : "Mint 10,000 Encrypted cUSDT"}
             </button>
             {!liveMode && <button
-              className="btn btn-outline"
-              onClick={() => setPrivacyLens((l) => (l === "public" ? "owner" : "public"))}
+              className="btn btn-outline btn-judge"
+              onClick={startJudgeDemo}
+              disabled={judgeRunning || Boolean(busy)}
             >
-              {privacyLens === "public" ? <Eye size={16} /> : <EyeOff size={16} />}
-              {privacyLens === "public" ? "Show Sandbox Values" : "Show Sandbox Handles"}
+              <Play size={16} aria-hidden="true" /> Run 15s Judge Demo
             </button>}
           </div>
+          {!liveMode && <p className="hero-demo-note">No wallet or gas required.</p>}
 
-          <div className="hero-proof-strip">
-            <span>
-              <CheckCircle2 size={14} /> Fork-tested on BSC Testnet
-            </span>
-            <span>
-              <Lock size={14} /> Branchless <code>FHE.select</code> Transfers
-            </span>
-            <span>
-              <ShieldCheck size={14} /> Protocol ID <code>{ZAMA_BSC_TESTNET.protocolId}</code>
-            </span>
+          <div className="hero-proof-strip" aria-label="Engineering verification">
+            <span><ShieldCheck size={14} /> 9 Lean 4 Kernel Proofs</span>
+            <span><CheckCircle2 size={14} /> 27/27 Live BSC-97 Fork Tests</span>
+            <span><Lock size={14} /> Branchless <code>FHE.select</code></span>
+            <span><code>@cloakvault/sdk</code> · Protocol ID {ZAMA_BSC_TESTNET.protocolId}</span>
           </div>
         </div>
 
@@ -569,6 +671,8 @@ export default function App() {
         </div>
       </section>
 
+      <UseCaseStrip onNavigate={navigateWorkspace} />
+
       {error && (
         <div className="alert-error" role="alert">
           <span>{error}</span>
@@ -578,56 +682,87 @@ export default function App() {
         </div>
       )}
 
-      {/* BENTO METRICS ROW */}
-      {!liveMode && <section className="bento-row" aria-label="Simulated metrics">
-        <div className="bento-card">
-          <div className="bento-head">
-            <span>YOUR cUSDT VAULT</span>
-            <Lock size={15} className="ic-gold" />
-          </div>
-          <div className="bento-num">
-            {privacyLens === "public" ? shortHandle(sim.balanceHandle) : `${sim.balance.toLocaleString()} cUSDT`}
-          </div>
-          <div className="bento-foot">
-            {privacyLens === "public" ? "Ciphertext handle (euint64)" : "Simulated plaintext"}
-          </div>
+      {!liveMode && <section className="sandbox-overview" ref={judgeRef} tabIndex={-1} aria-label="Sandbox privacy preview">
+        <div className="judge-announcement" role="status" aria-atomic="true">
+          {judgeRun && <div className="judge-banner">
+            <span className="judge-pill">{judgeStage ? `Step ${judgeStage.step}/4` : "4/4 complete"} · Sandbox</span>
+            <div className="judge-message">
+              <strong>{judgeStage?.title ?? "Judge demo complete"}</strong>
+              <p>{judgeStage?.detail ?? "The over-budget attempt moved zero funds, and the sealed OTC offer is filled. Switch views to compare the same state."}</p>
+            </div>
+            {judgeRunning ? (
+              <button type="button" className="btn btn-outline" onClick={stopJudgeDemo}>Stop &amp; Reset</button>
+            ) : (
+              <button type="button" className="btn btn-outline" onClick={startJudgeDemo} disabled={Boolean(busy)}><RotateCcw size={15} /> Replay demo</button>
+            )}
+          </div>}
+        </div>
+        <div className="privacy-heading">
+          <h2 id="privacy-lens-title">Privacy Lens</h2>
+          <span>Simulated data · same state, two views</span>
+        </div>
+        <div className="privacy-lens" role="group" aria-labelledby="privacy-lens-title">
+          <button type="button" aria-pressed={privacyLens === "public"} aria-controls="sandbox-metrics" onClick={() => setPrivacyLens("public")}>
+            <Lock size={17} aria-hidden="true" />
+            <span><strong>Public Chain View (Ciphertext)</strong><small>What explorers &amp; MEV bots see on BSC-97</small></span>
+          </button>
+          <button type="button" aria-pressed={privacyLens === "owner"} aria-controls="sandbox-metrics" onClick={() => setPrivacyLens("owner")}>
+            <KeyRound size={17} aria-hidden="true" />
+            <span><strong>Authorized View (Decrypted)</strong><small>What the owner / permitted auditor sees</small></span>
+          </button>
         </div>
 
-        <div className="bento-card">
-          <div className="bento-head">
-            <span>ACTIVE AGENT RUNWAY</span>
-            <Bot size={15} className="ic-emerald" />
+        {/* BENTO METRICS ROW */}
+        <section className="bento-row" id="sandbox-metrics" aria-label="Simulated metrics">
+          <div className="bento-card">
+            <div className="bento-head">
+              <span>YOUR cUSDT VAULT</span>
+              <Lock size={15} className="ic-gold" />
+            </div>
+            <div className="bento-num">
+              {privacyLens === "public" ? shortHandle(sim.balanceHandle) : `${sim.balance.toLocaleString()} cUSDT`}
+            </div>
+            <div className="bento-foot">
+              {privacyLens === "public" ? "Ciphertext handle (euint64)" : "Simulated plaintext"}
+            </div>
           </div>
-          <div className="bento-num">
-            {privacyLens === "public"
-              ? shortHandle(sim.agentRemHandle)
-              : `${remainingAgentBudget.toLocaleString()} / ${sim.agentCap.toLocaleString()} cUSDT`}
-          </div>
-          <div className="bento-foot">
-            {sim.agentLabel} · {sim.agentPayments} private payout(s)
-          </div>
-        </div>
 
-        <div className="bento-card">
-          <div className="bento-head">
-            <span>SEALED OTC RESERVE</span>
-            <Scale size={15} className="ic-gold" />
+          <div className="bento-card">
+            <div className="bento-head">
+              <span>ACTIVE AGENT RUNWAY</span>
+              <Bot size={15} className="ic-emerald" />
+            </div>
+            <div className="bento-num">
+              {privacyLens === "public"
+                ? shortHandle(sim.agentRemHandle)
+                : `${remainingAgentBudget.toLocaleString()} / ${sim.agentCap.toLocaleString()} cUSDT`}
+            </div>
+            <div className="bento-foot">
+              {sim.agentLabel} · {sim.agentPayments} private payment attempt(s)
+            </div>
           </div>
-          <div className="bento-num">
-            {privacyLens === "public"
-              ? shortHandle(sim.offerReserveHandle)
-              : `$${sim.offerReserve} (${sim.offerSettled ? "FILLED" : "OPEN"})`}
+
+          <div className="bento-card">
+            <div className="bento-head">
+              <span>SEALED OTC RESERVE</span>
+              <Scale size={15} className="ic-gold" />
+            </div>
+            <div className="bento-num">
+              {privacyLens === "public"
+                ? shortHandle(sim.offerReserveHandle)
+                : `$${sim.offerReserve} (${sim.offerSettled ? "FILLED" : "OPEN"})`}
+            </div>
+            <div className="bento-foot">
+              {sim.offerSymbol} · {sim.offerBids} sealed bid(s) evaluated
+            </div>
           </div>
-          <div className="bento-foot">
-            {otcSymbol} · {sim.offerBids} sealed bid(s) evaluated
-          </div>
-        </div>
+        </section>
       </section>}
 
       <FhePipelineBar />
       <p className="mode-notice" role="status">{liveMode ? "Live wallet demo · Amounts entered below are public transaction calldata. Use the SDK for client-encrypted inputs." : "Interactive sandbox · Simulated balances and handles. The inspector below always reads the live chain."}</p>
       {/* INTERACTIVE WORKSPACE */}
-      <section className="workspace">
+      <section className="workspace" ref={workspaceRef} tabIndex={-1} aria-label="Interactive workspace">
         <div className="workspace-main">
           <div className="tab-bar" role="tablist">
             <button
