@@ -1,0 +1,13 @@
+{
+  "name": "@cloakvault/sdk",
+  "version": "0.1.0",
+  "description": "Ethers client for CloakVault on BNB Smart Chain Testnet",
+  "license": "MIT",
+  "type": "module",
+  "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },
+  "files": ["dist", "README.md"],
+  "scripts": { "typecheck": "tsc --noEmit", "build": "tsc", "test": "npm run build && node --test" },
+  "engines": { "node": ">=20" },
+  "peerDependencies": { "ethers": "^6.13.5" },
+  "devDependencies": { "ethers": "^6.13.5", "typescript": "^5.7.3" }
+}

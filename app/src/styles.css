@@ -725,3 +725,30 @@ code {
   font-size: 0.84rem;
   font-weight: 700;
 }
+
+/* Dashboard assurance and live telemetry */
+.telemetry-panel { padding: clamp(16px, 3vw, 28px); margin: 20px 0; min-width: 0; }
+.telemetry-panel h2 { margin: 7px 0 14px; font-family: var(--font-display); font-size: clamp(1.25rem, 2.8vw, 1.8rem); }
+.telemetry-note { color: var(--muted); line-height: 1.65; font-size: .89rem; }
+.telemetry-note a { color: var(--gold); }
+.pipeline { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+.stage { text-align: left; color: var(--text); border: 1px solid var(--border); padding: 12px; border-radius: 8px; background: var(--surface-elev); cursor: pointer; font: 600 .82rem var(--font-body); }
+.stage span { display: block; color: var(--muted); font: .72rem var(--font-mono); margin-bottom: 7px; }
+.stage[aria-pressed="true"] { border-color: var(--gold); background: var(--gold-dim); }
+.stage[aria-pressed="true"] span { color: var(--gold); }
+.stage:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+.inspector-controls { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; max-width: 650px; margin-bottom: 12px; }
+.handle-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.handle-list > div { background: var(--bg); padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+.handle-list dt, .assurance-details li span { color: var(--muted); font-size: .8rem; }
+.handle-list dd { margin: 5px 0 0; }
+.handle-list code, .assurance-details code { overflow-wrap: anywhere; white-space: normal; }
+.deployment-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 13px; }
+.assurance-details summary { cursor: pointer; color: var(--gold); }
+.assurance-details ol { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 28px; padding-left: 22px; }
+.assurance-details li span { display: block; }
+.mode-notice { color: var(--text); background: var(--gold-dim); border-left: 2px solid var(--gold); padding: 12px 15px; font-size: .88rem; line-height: 1.5; }
+@media (max-width: 740px) {
+  .pipeline { grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); }
+  .handle-list, .assurance-details ol, .inspector-controls { grid-template-columns: 1fr; }
+}

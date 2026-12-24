@@ -7,3 +7,6 @@ broadcast/
 .env
 .env.*
 .DS_Store
+
+sdk/dist/
+lean/*.olean
