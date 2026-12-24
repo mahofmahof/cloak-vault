@@ -34,15 +34,14 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
-      - uses: leanprover/lean-action@v1
-        with:
-          use-github-cache: 'false'
-          use-mathlib-cache: 'false'
-          auto-config: 'false'
-          lake-package-directory: lean
-          build: 'false'
-          test: 'false'
-          lint: 'false'
+      - name: Install pinned Elan for the standalone proof file
+        shell: bash
+        run: |
+          curl --fail --silent --show-error --location https://github.com/leanprover/elan/releases/download/v4.1.2/elan-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/elan.tar.gz"
+          echo "f81c2e48c1588d4612cd2c8851947898a45ac8d72748a07dff3a5694f1cf589b  $RUNNER_TEMP/elan.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/elan.tar.gz" -C "$RUNNER_TEMP" elan-init
+          "$RUNNER_TEMP/elan-init" -y --default-toolchain none --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Check proofs and reject placeholders
         working-directory: lean
         shell: bash
